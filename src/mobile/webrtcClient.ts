@@ -1,0 +1,304 @@
+import type { AuthErrorReason, DataChannelMessage, ServerMessage, VolumeState } from '../shared/protocol'
+
+export type ClientState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'kicked'
+
+export interface ClientCallbacks {
+  onState: (state: ClientState) => void
+  onAuthError: (reason: AuthErrorReason, message: string) => void
+  onVolumeSync: (state: VolumeState) => void
+  onLatency: (ms: number | null) => void
+  onMic: (ok: boolean, error?: string) => void
+}
+
+const TOKEN_KEY = 'localvox.sessionToken'
+
+export class WebRtcClient {
+  readonly remoteAudio: HTMLAudioElement
+  private ws: WebSocket | null = null
+  private pc: RTCPeerConnection | null = null
+  private dc: RTCDataChannel | null = null
+  private micStream: MediaStream | null = null
+  private pendingCode: string | undefined
+  private manualClose = false
+  private reconnectAttempts = 0
+  private reconnectTimer: number | null = null
+  private pingTimer: number | null = null
+  private lastVolume: VolumeState | null = null
+  private wsUrl: string
+
+  constructor(private cb: ClientCallbacks) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    this.wsUrl = `${proto}://${location.host}/ws`
+    this.remoteAudio = document.createElement('audio')
+    this.remoteAudio.autoplay = true
+    this.remoteAudio.setAttribute('playsinline', '')
+    this.remoteAudio.setAttribute('webkit-playsinline', '')
+    document.body.appendChild(this.remoteAudio)
+    void this.remoteAudio.play().catch(() => {})
+  }
+
+  get hasToken() {
+    return !!sessionStorage.getItem(TOKEN_KEY)
+  }
+
+  // ---------- 连接 ----------
+
+  connect(code?: string) {
+    this.pendingCode = code
+    this.manualClose = false
+    this.reconnectAttempts = 0
+    this.clearReconnect()
+    this.openSocket()
+  }
+
+  /** 使用已保存的 sessionToken 静默重连 */
+  reconnectWithToken(): boolean {
+    if (!this.hasToken) return false
+    this.connect(undefined)
+    return true
+  }
+
+  private openSocket() {
+    this.closeSocket()
+    this.cb.onState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting')
+    const ws = new WebSocket(this.wsUrl)
+    this.ws = ws
+    ws.onopen = () => {
+      const token = sessionStorage.getItem(TOKEN_KEY)
+      const payload: { code?: string; sessionToken?: string } = {}
+      if (this.pendingCode) payload.code = this.pendingCode
+      if (token) payload.sessionToken = token
+      this.send({ type: 'auth', payload })
+    }
+    ws.onmessage = (e) => this.handleMessage(String(e.data))
+    ws.onclose = () => {
+      if (this.ws !== ws) return
+      this.ws = null
+      this.teardownPc()
+      if (!this.manualClose && this.hasToken) this.scheduleReconnect()
+      else this.cb.onState(this.manualClose ? 'kicked' : 'idle')
+    }
+    ws.onerror = () => {}
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null) return
+    if (this.reconnectAttempts >= 120) {
+      this.cb.onState('idle')
+      return
+    }
+    const delay = Math.min(5000, 500 * 2 ** Math.min(this.reconnectAttempts, 4))
+    this.reconnectAttempts += 1
+    this.cb.onState('reconnecting')
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null
+      this.openSocket()
+    }, delay)
+  }
+
+  private clearReconnect() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+  }
+
+  private closeSocket() {
+    const ws = this.ws
+    this.ws = null
+    if (ws) {
+      ws.onclose = null
+      ws.onmessage = null
+      ws.onerror = null
+      try {
+        ws.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private send(msg: object) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg))
+  }
+
+  private async handleMessage(raw: string) {
+    let msg: ServerMessage
+    try {
+      msg = JSON.parse(raw) as ServerMessage
+    } catch {
+      return
+    }
+    switch (msg.type) {
+      case 'auth:ok': {
+        this.reconnectAttempts = 0
+        sessionStorage.setItem(TOKEN_KEY, msg.payload.sessionToken)
+        this.pendingCode = undefined
+        this.cb.onVolumeSync({ volume: msg.payload.volume, muted: msg.payload.muted })
+        this.cb.onState('connected')
+        await this.ensureMic()
+        break
+      }
+      case 'auth:error': {
+        const { reason } = msg.payload
+        if (reason === 'BUSY' && !this.pendingCode) {
+          // 重连令牌已被桌面端作废（刷新匹配码/断开设备），停止静默重试
+          this.manualClose = true
+          sessionStorage.removeItem(TOKEN_KEY)
+          this.closeSocket()
+          this.cb.onState('kicked')
+        } else {
+          this.manualClose = true
+          this.closeSocket()
+          this.cb.onState('idle')
+        }
+        this.cb.onAuthError(reason, msg.payload.message)
+        break
+      }
+      case 'offer':
+        await this.onOffer(msg.payload)
+        break
+      case 'ice-candidate':
+        try {
+          await this.pc?.addIceCandidate(msg.payload)
+        } catch (e) {
+          console.warn('addIceCandidate 失败', e)
+        }
+        break
+      case 'volume:sync':
+        this.cb.onVolumeSync(msg.payload)
+        break
+      case 'kicked':
+        this.manualClose = true
+        sessionStorage.removeItem(TOKEN_KEY)
+        this.closeSocket()
+        this.teardownPc()
+        this.cb.onState('kicked')
+        break
+    }
+  }
+
+  // ---------- WebRTC ----------
+
+  private async ensureMic() {
+    if (this.micStream) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+          sampleRate: 48000,
+        },
+      })
+      this.micStream = stream
+      this.cb.onMic(true)
+      if (this.pc) {
+        const sender = this.pc.getSenders().find((s) => s.track?.kind === 'audio')
+        if (sender) await sender.replaceTrack(stream.getAudioTracks()[0])
+        else {
+          this.pc.addTrack(stream.getAudioTracks()[0], stream)
+          if (this.pc.signalingState === 'stable') await this.createAnswer()
+        }
+      }
+    } catch (e) {
+      this.cb.onMic(false, (e as DOMException)?.name === 'NotAllowedError' ? '麦克风权限被拒绝' : '无法访问麦克风')
+    }
+  }
+
+  private ensurePc(): RTCPeerConnection {
+    if (this.pc) return this.pc
+    const pc = new RTCPeerConnection({ iceServers: [] })
+    pc.onicecandidate = (e) => {
+      if (e.candidate) this.send({ type: 'ice-candidate', payload: e.candidate.toJSON() })
+    }
+    pc.ontrack = (e) => {
+      // 必须直接赋值给原生 <audio>，禁止使用 AudioContext，否则锁屏后声音会被系统掐断
+      const stream = e.streams[0] ?? new MediaStream([e.track])
+      this.remoteAudio.srcObject = stream
+      void this.remoteAudio.play().catch(() => {})
+    }
+    pc.ondatachannel = (e) => this.bindDataChannel(e.channel)
+    pc.oniceconnectionstatechange = () => {
+      const s = pc.iceConnectionState
+      if (s === 'disconnected' || s === 'failed') {
+        this.send({ type: 'restart-request', payload: {} })
+      }
+    }
+    this.pc = pc
+    return pc
+  }
+
+  private async onOffer(offer: RTCSessionDescriptionInit) {
+    const pc = this.ensurePc()
+    await pc.setRemoteDescription(offer)
+    if (!this.micStream) void this.ensureMic()
+    const micTrack = this.micStream?.getAudioTracks()[0]
+    if (micTrack && !pc.getSenders().some((s) => s.track?.kind === 'audio')) pc.addTrack(micTrack, this.micStream!)
+    await this.createAnswer()
+  }
+
+  private async createAnswer() {
+    const pc = this.pc
+    if (!pc) return
+    const answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+    this.send({ type: 'answer', payload: { sdp: answer.sdp, type: answer.type } })
+  }
+
+  private bindDataChannel(dc: RTCDataChannel) {
+    this.dc = dc
+    dc.onopen = () => {
+      if (this.pingTimer !== null) clearInterval(this.pingTimer)
+      this.pingTimer = window.setInterval(() => {
+        if (dc.readyState === 'open') dc.send(JSON.stringify({ kind: 'ping', t: Date.now() }))
+      }, 1000)
+      if (this.lastVolume) this.sendVolume(this.lastVolume)
+    }
+    dc.onmessage = (e) => {
+      let data: DataChannelMessage
+      try {
+        data = JSON.parse(e.data)
+      } catch {
+        return
+      }
+      if (data.kind === 'ping' && typeof data.t === 'number') dc.send(JSON.stringify({ kind: 'pong', t: data.t }))
+      else if (data.kind === 'pong' && typeof data.t === 'number') this.cb.onLatency(Date.now() - data.t)
+      else if (data.kind === 'volume:sync') this.cb.onVolumeSync({ volume: data.volume ?? 0, muted: !!data.muted })
+    }
+  }
+
+  // ---------- 控制指令 ----------
+
+  /** 音量控制：DataChannel 与 WSS 双通道互备 */
+  sendVolume(state: VolumeState) {
+    this.lastVolume = state
+    const msg: DataChannelMessage = { kind: 'volume:set', volume: state.volume, muted: state.muted }
+    if (this.dc && this.dc.readyState === 'open') this.dc.send(JSON.stringify(msg))
+    this.send({ type: 'volume:set', payload: state })
+  }
+
+  private teardownPc() {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
+    this.dc = null
+    this.pc?.close()
+    this.pc = null
+    this.remoteAudio.srcObject = null
+    this.cb.onLatency(null)
+  }
+
+  disconnect() {
+    this.manualClose = true
+    this.clearReconnect()
+    sessionStorage.removeItem(TOKEN_KEY)
+    this.closeSocket()
+    this.micStream?.getTracks().forEach((t) => t.stop())
+    this.micStream = null
+    this.teardownPc()
+    this.cb.onState('idle')
+  }
+}

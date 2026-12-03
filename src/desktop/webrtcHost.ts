@@ -1,0 +1,382 @@
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import type { DataChannelMessage, ServerMessage, VolumeState } from '../shared/protocol'
+
+interface CaptureInfo {
+  sampleRate: number
+  channels: number
+  bitsPerSample: number
+  isFloat: boolean
+}
+
+/** 允许的最大调度积压（秒），超过即丢帧重置 */
+const MAX_BACKLOG = 0.1
+
+export interface SignalMessage {
+  type: string
+  payload: unknown
+}
+
+export interface HostCallbacks {
+  /** 下行（电脑→手机）与上行（手机→电脑）RMS 电平 0–100 */
+  onLevels: (down: number, up: number) => void
+  onLatency: (ms: number | null) => void
+  onVolumeFromMobile: (state: VolumeState) => void
+  onSharingChanged: (sharing: boolean) => void
+  onPcState: (state: string) => void
+}
+
+function sendSignal(msg: SignalMessage) {
+  return invoke('send_signal_to_mobile', { message: JSON.stringify(msg) })
+}
+
+export class WebRtcHost {
+  readonly remoteAudio: HTMLAudioElement
+  private pc: RTCPeerConnection | null = null
+  private dc: RTCDataChannel | null = null
+  private sysStream: MediaStream | null = null
+  private remoteStream = new MediaStream()
+  private audioCtx: AudioContext | null = null
+  private downAnalyser: AnalyserNode | null = null
+  private upAnalyser: AnalyserNode | null = null
+  private rafId = 0
+  private pingTimer: number | null = null
+  private unlisteners: UnlistenFn[] = []
+  private captureChannel: Channel<ArrayBuffer> | null = null
+  private captureCtx: AudioContext | null = null
+  private captureDest: MediaStreamAudioDestinationNode | null = null
+  private captureInfo: CaptureInfo | null = null
+  private pendingChunks: ArrayBuffer[] = []
+  private scheduledNodes: AudioBufferSourceNode[] = []
+  private nextTime = 0
+
+  constructor(private cb: HostCallbacks) {
+    this.remoteAudio = document.createElement('audio')
+    this.remoteAudio.autoplay = true
+    this.remoteAudio.id = 'remoteMicAudio'
+    this.remoteAudio.style.display = 'none'
+    document.body.appendChild(this.remoteAudio)
+  }
+
+  get isSharing() {
+    return !!this.sysStream
+  }
+
+  get sharing() {
+    return this.sysStream
+  }
+
+  async init() {
+    this.unlisteners.push(
+      await listen('mobile-paired', () => void this.createOffer()),
+      await listen('mobile-disconnected', () => this.onDisconnected()),
+      await listen<SignalMessage>('signal-from-mobile', (e) => void this.onSignal(e.payload)),
+    )
+  }
+
+  destroy() {
+    this.unlisteners.forEach((u) => u())
+    this.close()
+    this.remoteAudio.remove()
+  }
+
+  // ---------- 设备与虚拟声卡 ----------
+
+  async listOutputDevices(): Promise<MediaDeviceInfo[]> {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    return devices.filter((d) => d.kind === 'audiooutput')
+  }
+
+  static findCableInput(devices: MediaDeviceInfo[]): MediaDeviceInfo | undefined {
+    return devices.find((d) => /cable\s*input/i.test(d.label))
+  }
+
+  async setSinkId(id: string | null) {
+    if (!id) return
+    if (typeof this.remoteAudio.setSinkId !== 'function') throw new Error('当前浏览器不支持音频输出设备切换')
+    await this.remoteAudio.setSinkId(id)
+  }
+
+  // ---------- WebRTC ----------
+
+  private ensurePc(): RTCPeerConnection {
+    if (this.pc) return this.pc
+    const pc = new RTCPeerConnection({ iceServers: [] })
+    pc.onicecandidate = (e) => {
+      if (e.candidate) void sendSignal({ type: 'ice-candidate', payload: e.candidate.toJSON() })
+    }
+    pc.ontrack = (e) => {
+      const stream = e.streams[0]
+      if (stream) {
+        for (const t of stream.getTracks()) if (!this.remoteStream.getTrackById(t.id)) this.remoteStream.addTrack(t)
+      } else if (!this.remoteStream.getTrackById(e.track.id)) {
+        this.remoteStream.addTrack(e.track)
+      }
+      this.remoteAudio.srcObject = this.remoteStream
+      void this.remoteAudio.play().catch(() => {})
+      this.setupAnalysers()
+    }
+    pc.ondatachannel = (e) => this.bindDataChannel(e.channel)
+    pc.oniceconnectionstatechange = () => {
+      const s = pc.iceConnectionState
+      this.cb.onPcState(s)
+      if (s === 'failed') void this.createOffer(true)
+    }
+    pc.onconnectionstatechange = () => this.cb.onPcState(pc.connectionState)
+    this.pc = pc
+    return pc
+  }
+
+  async createOffer(iceRestart = false) {
+    const pc = this.ensurePc()
+    if (!pc.getSenders().some((s) => s.track?.kind === 'audio')) {
+      if (this.sysStream) pc.addTrack(this.sysStream.getAudioTracks()[0], this.sysStream)
+    }
+    if (!pc.getTransceivers().length) pc.addTransceiver('audio', { direction: 'recvonly' })
+    const offer = await pc.createOffer({ iceRestart })
+    await pc.setLocalDescription(offer)
+    await sendSignal({ type: 'offer', payload: { sdp: offer.sdp, type: offer.type } })
+  }
+
+  private async onSignal(payload: unknown) {
+    const msg = payload as SignalMessage
+    const pc = this.pc
+    if (!pc || !msg) return
+    try {
+      if (msg.type === 'answer') {
+        await pc.setRemoteDescription(msg.payload as RTCSessionDescriptionInit)
+      } else if (msg.type === 'ice-candidate') {
+        await pc.addIceCandidate(msg.payload as RTCIceCandidateInit)
+      } else if (msg.type === 'restart-request') {
+        await this.createOffer(true)
+      }
+    } catch (err) {
+      console.warn('处理手机端信令失败', err)
+    }
+  }
+
+  private bindDataChannel(dc: RTCDataChannel) {
+    this.dc = dc
+    dc.onopen = () => this.startPing()
+    dc.onclose = () => this.stopPing()
+    dc.onmessage = (e) => {
+      let data: DataChannelMessage
+      try {
+        data = JSON.parse(e.data)
+      } catch {
+        return
+      }
+      if (data.kind === 'ping' && typeof data.t === 'number') dc.send(JSON.stringify({ kind: 'pong', t: data.t }))
+      else if (data.kind === 'volume:set') this.cb.onVolumeFromMobile({ volume: data.volume ?? 0, muted: !!data.muted })
+      else if (data.kind === 'pong' && typeof data.t === 'number') this.cb.onLatency(Math.round(performance.now() - data.t))
+    }
+  }
+
+  private startPing() {
+    this.stopPing()
+    this.pingTimer = window.setInterval(() => {
+      const dc = this.dc
+      if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ kind: 'ping', t: performance.now() }))
+    }, 1000)
+  }
+
+  private stopPing() {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
+  }
+
+  /** 通过 DataChannel 下发音量同步（WSS 之外的备用通道） */
+  sendVolumeSync(state: VolumeState) {
+    const dc = this.dc
+    if (dc && dc.readyState === 'open') {
+      const msg: DataChannelMessage = { kind: 'volume:sync', volume: state.volume, muted: state.muted }
+      dc.send(JSON.stringify(msg))
+    }
+  }
+
+  // ---------- 系统音频捕获 ----------
+
+  async startSystemAudio(): Promise<void> {
+    if (this.captureCtx) return
+    // 不做 AEC / NS / AGC 处理，保持 48kHz 双声道高保真；Rust 端以 WASAPI 环回采集原始 PCM
+    const channel = new Channel<ArrayBuffer>()
+    const info = await invoke<CaptureInfo>('start_capture', { onChunk: channel })
+    const ctx = new AudioContext({ sampleRate: info.sampleRate, latencyHint: 'interactive' })
+    const dest = ctx.createMediaStreamDestination()
+    this.captureCtx = ctx
+    this.captureDest = dest
+    this.captureInfo = info
+    this.nextTime = 0
+    this.captureChannel = channel
+    this.sysStream = dest.stream
+    channel.onmessage = (msg) => {
+      const buf = msg as ArrayBuffer
+      if (!this.captureCtx) return
+      if (this.pendingChunks.length > 50) this.pendingChunks.shift()
+      this.pendingChunks.push(buf)
+      this.flushChunks()
+    }
+    await ctx.resume()
+    this.setupAnalysers()
+    this.cb.onSharingChanged(true)
+    await this.createOffer()
+  }
+
+  /** 将 PCM 块按时间轴调度到 MediaStreamDestination，形成连续的系统声音轨道 */
+  private flushChunks() {
+    const ctx = this.captureCtx
+    const dest = this.captureDest
+    const info = this.captureInfo
+    if (!ctx || !dest || !info) return
+    const bytesPerSample = info.bitsPerSample / 8
+    const frameBytes = info.channels * bytesPerSample
+    while (this.pendingChunks.length) {
+      const buf = this.pendingChunks.shift()!
+      const frames = Math.floor(buf.byteLength / frameBytes)
+      if (frames === 0) continue
+      const audioBuf = ctx.createBuffer(info.channels, frames, info.sampleRate)
+      const src = info.isFloat ? new Float32Array(buf) : new Int16Array(buf)
+      for (let ch = 0; ch < info.channels; ch++) {
+        const out = new Float32Array(frames)
+        for (let i = 0; i < frames; i++) {
+          const v = src[(i * info.channels + ch)]
+          out[i] = info.isFloat ? (v as number) : ((v as number) / 32768)
+        }
+        audioBuf.copyToChannel(out, ch)
+      }
+      const node = ctx.createBufferSource()
+      node.buffer = audioBuf
+      node.connect(dest)
+      const now = ctx.currentTime
+      const backlog = this.nextTime - now
+      if (backlog < 0.03) {
+        // 欠载 / 首块 / 长时间静音后重新播放：重新以 60ms 抖动缓冲起步
+        this.nextTime = now + 0.06
+      } else if (backlog > MAX_BACKLOG) {
+        // 积压超过 100ms：停止尚未播放的已排期节点并丢弃待处理块，避免延迟累积
+        this.dropScheduled()
+        this.pendingChunks = []
+        this.nextTime = now + 0.06
+      }
+      node.onended = () => {
+        const i = this.scheduledNodes.indexOf(node)
+        if (i >= 0) this.scheduledNodes.splice(i, 1)
+      }
+      this.scheduledNodes.push(node)
+      node.start(this.nextTime)
+      this.nextTime += audioBuf.duration
+    }
+  }
+
+  /** 停止所有已排期但尚未播完的节点（已过的部分不可撤销，未来部分直接丢弃） */
+  private dropScheduled() {
+    for (const n of this.scheduledNodes) {
+      try {
+        n.onended = null
+        n.stop()
+      } catch {
+        // 尚未 start 或已结束的节点会抛错，忽略
+      }
+    }
+    this.scheduledNodes = []
+  }
+
+  async stopSystemAudio(renegotiate = true) {
+    if (!this.captureChannel && !this.sysStream) return
+    invoke('stop_capture').catch(() => {})
+    this.captureChannel = null
+    this.pendingChunks = []
+    this.dropScheduled()
+    this.captureInfo = null
+    const ctx = this.captureCtx
+    this.captureCtx = null
+    this.captureDest = null
+    this.sysStream?.getTracks().forEach((t) => t.stop())
+    this.sysStream = null
+    this.setupAnalysers()
+    this.cb.onSharingChanged(false)
+    this.cb.onLevels(0, 0)
+    if (ctx) await ctx.close().catch(() => {})
+    if (renegotiate) {
+      for (const s of this.pc?.getSenders() ?? []) if (s.track?.kind === 'audio') await s.replaceTrack(null)
+      if (this.pc?.signalingState !== 'closed' && this.remoteAudio.srcObject) await this.createOffer()
+    }
+  }
+  private setupAnalysers() {
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext()
+      const loop = () => {
+        this.rafId = requestAnimationFrame(loop)
+        const down = this.levelOf(this.downAnalyser)
+        const up = this.levelOf(this.upAnalyser)
+        this.cb.onLevels(down, up)
+      }
+      loop()
+    }
+    const ctx = this.audioCtx
+    if (this.sysStream && !this.downAnalyser) {
+      const src = ctx.createMediaStreamSource(this.sysStream)
+      const an = ctx.createAnalyser()
+      an.fftSize = 1024
+      src.connect(an)
+      this.downAnalyser = an
+    } else if (!this.sysStream && this.downAnalyser) {
+      this.downAnalyser.disconnect()
+      this.downAnalyser = null
+    }
+    if (this.remoteStream.getAudioTracks().length && !this.upAnalyser) {
+      const src = ctx.createMediaStreamSource(this.remoteStream)
+      const an = ctx.createAnalyser()
+      an.fftSize = 1024
+      src.connect(an)
+      this.upAnalyser = an
+    }
+    if (ctx.state === 'suspended') void ctx.resume()
+  }
+
+  private buf = new Float32Array(1024)
+  private levelOf(an: AnalyserNode | null): number {
+    if (!an || an.context.state !== 'running') return 0
+    const n = Math.min(an.fftSize, this.buf.length)
+    const data = this.buf.subarray(0, n)
+    an.getFloatTimeDomainData(data)
+    let sum = 0
+    for (let i = 0; i < n; i++) sum += data[i] * data[i]
+    const rms = Math.sqrt(sum / n)
+    // 映射到 0–100，-60dB 以下视为静音
+    const db = 20 * Math.log10(rms || 1e-6)
+    return Math.max(0, Math.min(100, Math.round(((db + 60) / 60) * 100)))
+  }
+
+  private onDisconnected() {
+    this.close()
+  }
+
+  close() {
+    cancelAnimationFrame(this.rafId)
+    this.stopPing()
+    this.dc = null
+    this.upAnalyser = null
+    this.pc?.close()
+    this.pc = null
+    this.remoteStream.getTracks().forEach((t) => this.remoteStream.removeTrack(t))
+    this.remoteAudio.srcObject = null
+    this.upAnalyser = null
+    this.cb.onLevels(0, 0)
+    this.cb.onLatency(null)
+    this.cb.onPcState('closed')
+  }
+
+  dispose() {
+    invoke('stop_capture').catch(() => {})
+    this.stopPing()
+    cancelAnimationFrame(this.rafId)
+    this.pc?.close()
+    this.sysStream?.getTracks().forEach((t) => t.stop())
+    void this.audioCtx?.close()
+  }
+}
+
+export type { ServerMessage }

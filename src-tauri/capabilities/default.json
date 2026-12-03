@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "LocalVox 桌面端主窗口默认权限",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

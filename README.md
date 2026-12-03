@@ -1,0 +1,84 @@
+# LocalVox
+
+**LocalVox** is a lightweight LAN real-time audio bridge and control app for Windows 10. Open the app, enter the **4-digit pairing code** shown on the desktop in your phone browser, and the phone becomes a full-duplex headset for your PC over a low-latency WebRTC peer-to-peer connection — plus a remote control for the Windows master volume.
+
+- Documentation (Chinese): [Product Requirements](01_LocalVox_产品需求说明文档_PRD.md) · [Technical Architecture](02_LocalVox_技术架构与开发文档.md) · [QA & Acceptance](03_LocalVox_质量验收与测试文档_QA.md)
+- [中文说明](README-CN.md)
+- Agent / AI contributor guide: [AGENTS.md](AGENTS.md)
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Zero-config pairing | Detects LAN IPv4, starts an embedded single-port HTTPS + WSS server, generates a 4-digit code and self-signed certificate (IP SAN) on launch. |
+| PC audio → phone (downlink) | Captures Windows system audio via WASAPI loopback and streams Opus stereo to the phone. |
+| Phone mic → PC (uplink) | Phone microphone arrives on the PC and is routed to the `VB-CABLE Input` virtual device, so any app (WeChat, Teams, Discord, OBS…) can use it as a system microphone. |
+| Remote volume control | Phone slider / mute controls the Windows master volume; PC-side changes sync back within 1 s (500 ms polling + WebRTC DataChannel). |
+| Keep-alive on phone | Wake Lock + silent audio loop + Media Session so audio keeps flowing with the screen locked or the app in the background; silent reconnect via `sessionToken`. |
+| Security | 4-digit code auth, 5 wrong attempts → 30 s lockout, single-device exclusivity, tray minimise on close. |
+
+## Tech Stack
+
+Tauri v2 · Rust · Vue 3 · TypeScript · Vite · WebRTC · Windows COM / WASAPI (`windows` crate) · `npm`.
+
+```
+├── index.html / mobile.html         # desktop / mobile entry pages
+├── src/desktop/                     # desktop console (App.vue, webrtcHost.ts)
+├── src/mobile/                      # phone web client (App.vue, webrtcClient.ts, keepAlive.ts)
+├── src/shared/protocol.ts           # shared protocol types
+├── src-tauri/src/
+│   ├── lib.rs                       # Tauri commands, tray, close-to-tray
+│   ├── server.rs                    # single-port HTTPS static + WSS signalling, pairing auth
+│   ├── volume.rs                    # IAudioEndpointVolume master volume + 500 ms polling
+│   ├── capture.rs                   # WASAPI loopback capture → binary IPC channel
+│   └── cert.rs                      # self-signed TLS cert with LAN IPv4 SANs
+└── scripts/                         # icon generator, protocol QA, clean-env launcher
+```
+
+> **Note on system-audio capture:** WebView2 does not implement `getDisplayMedia`, so the desktop captures system audio in Rust via WASAPI loopback (`AUDCLNT_STREAMFLAGS_LOOPBACK`) and feeds raw PCM to the WebView through a Tauri binary channel; the web layer schedules it with `AudioBufferSourceNode` into WebRTC (no AEC/NS/AGC, 100 ms backlog drop). See README-CN.md for details.
+
+## Getting Started
+
+### Prerequisites
+
+- Windows 10 1903+, WebView2 runtime (pre-installed on modern Windows 10/11)
+- Node.js 20+ and npm
+- Rust stable (`x86_64-pc-windows-msvc`) and Visual Studio 2022 Build Tools (MSVC + Windows SDK)
+- Optional but required for phone-microphone input: [VB-CABLE](https://vb-audio.com/Cable/) virtual audio device
+
+### Build
+
+```bash
+npm install
+npm run typecheck          # vue-tsc
+npm run build              # desktop → dist/, mobile → dist-mobile/
+npm run tauri dev          # development
+npm run tauri build        # installer: src-tauri/target/release/bundle/nsis/LocalVox_<ver>_x64-setup.exe
+```
+
+### Use
+
+1. Launch LocalVox. The window shows the phone URL `https://<LAN-IP>:8443`, the 4-digit code and VB-CABLE status. Use the IP dropdown next to the title if you have several network adapters.
+2. On the phone (same Wi-Fi), open the URL, tap “Proceed” to trust the self-signed certificate, and enter the code.
+3. Click **开启系统音频共享** (or enable *auto-share on pairing*). No system capture dialog is needed.
+4. Select `CABLE Output` as the microphone in any PC app to use the phone's mic.
+
+Closing the window minimises to the system tray and keeps the bridge alive; right-click the tray icon to show the window or quit.
+
+## Protocol QA (automated)
+
+With the desktop app running:
+
+```bash
+node scripts/qa-protocol.mjs wss://127.0.0.1:8443/ws <pairing-code>
+```
+
+Covers: wrong code, 5-strike lockout, lockout-expiry, token issuance, single-device exclusivity, `volume:set` → `volume:sync`, silent reconnect with `sessionToken`.
+
+## Releases
+
+Each GitHub release carries the NSIS installer (`LocalVox_x.y.z_x64-setup.exe`) and detailed release notes. Download the installer from the [Releases](https://github.com/jahaowu-git/LocalVox/releases) page.
+
+## Contributing (AI agents included)
+
+See [AGENTS.md](AGENTS.md). In short: every change must be committed to git; when pushing to GitHub, also publish the latest installer to the GitHub release with detailed notes.
