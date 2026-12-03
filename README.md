@@ -77,7 +77,7 @@ Covers: wrong code, 5-strike lockout, lockout-expiry, token issuance, single-dev
 
 ## Releases
 
-Each GitHub release carries the NSIS installer (`LocalVox_x.y.z_x64-setup.exe`) and detailed release notes. Download the installer from the [Releases](https://github.com/jahaowu-git/LocalVox/releases) page.
+Each GitHub release carries two files: the NSIS installer (`LocalVox_x.y.z_x64-setup.exe`) and a portable, no-install executable (`LocalVox_x.y.z_x64-portable.exe`), plus detailed release notes. Download them from the [Releases](https://github.com/jahaowu-git/LocalVox/releases) page.
 
 ## Contributing (AI agents included)
 
