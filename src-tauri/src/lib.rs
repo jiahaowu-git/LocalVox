@@ -1,5 +1,6 @@
 mod capture;
 mod cert;
+mod devices;
 mod server;
 mod volume;
 
@@ -77,6 +78,7 @@ pub fn run() {
             server::set_local_ip,
             server::open_download_page,
             server::stop_capture,
+            devices::check_virtual_cable,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

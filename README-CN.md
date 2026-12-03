@@ -57,6 +57,8 @@ $env:Path = "E:\devsoftware\cargo\bin;$env:Path"
 4. 桌面端点击“开启系统音频共享”（Rust 端通过 WASAPI 环回采集系统声音，无需系统弹窗）。
 5. 第三方软件（微信/会议/OBS）中选择麦克风 `CABLE Output` 即可使用手机人声。
 
+VB-CABLE 检测为双重校验：桌面端先短暂申请麦克风权限，让 WebView2 为 `enumerateDevices()` / `setSinkId()` 暴露真实设备名（拿到流后立即释放）；Rust 后端同时通过 Windows Core Audio（`IMMDeviceEnumerator`）枚举活跃的渲染/捕获端点。任一命中即判定 VB-CABLE 已就绪，即使权限被拒绝也不会把已安装的驱动误报为“未安装”。
+
 关闭窗口将最小化到系统托盘保持音频桥接；右键托盘图标可“显示主界面”或“彻底退出”。
 
 ## 与技术文档的差异说明

@@ -82,9 +82,27 @@ export class WebRtcHost {
 
   // ---------- 设备与虚拟声卡 ----------
 
+  /**
+   * 枚举音频输出设备。WebView2 在未获得麦克风授权时 enumerateDevices() 返回空 label，
+   * 会把已安装的 VB-CABLE 误判为“未安装”，因此先临时申请一次麦克风权限以解锁设备名。
+   */
   async listOutputDevices(): Promise<MediaDeviceInfo[]> {
+    await WebRtcHost.unlockDeviceLabels()
     const devices = await navigator.mediaDevices.enumerateDevices()
     return devices.filter((d) => d.kind === 'audiooutput')
+  }
+
+  /** 触发一次麦克风授权以解锁设备 label，拿到流后立即释放，不占用麦克风 */
+  private static async unlockDeviceLabels() {
+    let tempStream: MediaStream | null = null
+    try {
+      tempStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch {
+      // 用户拒绝或无麦克风：降级为空 label 枚举，由后端 Core Audio 检测兜底
+      return
+    } finally {
+      tempStream?.getTracks().forEach((t) => t.stop())
+    }
   }
 
   static findCableInput(devices: MediaDeviceInfo[]): MediaDeviceInfo | undefined {

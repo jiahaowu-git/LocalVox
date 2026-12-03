@@ -63,6 +63,8 @@ npm run tauri build        # installer: src-tauri/target/release/bundle/nsis/Loc
 3. Click **开启系统音频共享** (or enable *auto-share on pairing*). No system capture dialog is needed.
 4. Select `CABLE Output` as the microphone in any PC app to use the phone's mic.
 
+VB-CABLE detection is double-checked: the desktop first briefly requests microphone access so WebView2 exposes real device labels for `enumerateDevices()` / `setSinkId()` (the stream is released immediately), and the Rust backend independently enumerates active render/capture endpoints through Windows Core Audio (`IMMDeviceEnumerator`). Either hit marks VB-CABLE as ready, so a denied permission no longer shows “未安装” for an installed driver.
+
 Closing the window minimises to the system tray and keeps the bridge alive; right-click the tray icon to show the window or quit.
 
 ## Protocol QA (automated)
