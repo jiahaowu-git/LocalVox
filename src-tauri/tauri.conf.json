@@ -17,9 +17,9 @@
         "title": "LocalVox",
         "url": "index.html",
         "width": 760,
-        "height": 560,
+        "height": 600,
         "minWidth": 760,
-        "minHeight": 560,
+        "minHeight": 600,
         "resizable": false,
         "center": true,
         "visible": true

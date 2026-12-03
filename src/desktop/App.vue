@@ -6,6 +6,15 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { WebRtcHost } from './webrtcHost'
 import type { ServerInfo, VolumeState } from '../shared/protocol'
 
+/** 后端 Core Audio 虚拟声卡检测结果 */
+interface CableStatus {
+  ready: boolean
+  hasInput: boolean
+  hasOutput: boolean
+  renderDevices: string[]
+  captureDevices: string[]
+}
+
 const AUTO_SHARE_KEY = 'localvox.autoShare'
 
 const info = ref<ServerInfo | null>(null)
@@ -115,23 +124,33 @@ function pushVolumeSoon(state: VolumeState) {
 }
 
 async function refreshDevices() {
-  try {
-    const devices = await host!.listOutputDevices()
-    outputDevices.value = devices
-    const cable = WebRtcHost.findCableInput(devices)
-    cableOk.value = !!cable
-    if (!cable) {
-      selectedSink.value = ''
-      return
-    }
-    const saved = localStorage.getItem('localvox.sinkId')
-    const target = devices.find((d) => d.deviceId === saved && /cable/i.test(d.label))?.deviceId ?? cable.deviceId
-    if (target !== selectedSink.value) {
-      selectedSink.value = target
+  // 后端 Core Audio 检测与前端枚举并行：后端不受浏览器权限影响，任一命中即视为已就绪
+  const [devices, backend] = await Promise.all([
+    host!.listOutputDevices().catch((e) => {
+      console.warn('枚举输出设备失败', e)
+      return [] as MediaDeviceInfo[]
+    }),
+    invoke<CableStatus>('check_virtual_cable').catch((e) => {
+      console.warn('后端虚拟声卡检测失败', e)
+      return null
+    }),
+  ])
+  outputDevices.value = devices
+  const cable = WebRtcHost.findCableInput(devices)
+  cableOk.value = !!backend?.ready || !!cable
+  if (!cable) {
+    selectedSink.value = ''
+    return
+  }
+  const saved = localStorage.getItem('localvox.sinkId')
+  const target = devices.find((d) => d.deviceId === saved && /cable/i.test(d.label))?.deviceId ?? cable.deviceId
+  if (target !== selectedSink.value) {
+    selectedSink.value = target
+    try {
       await host!.setSinkId(target)
+    } catch (e) {
+      errorText.value = '绑定虚拟声卡失败：' + (e as Error).message
     }
-  } catch (e) {
-    console.warn('枚举输出设备失败', e)
   }
 }
 
@@ -205,6 +224,8 @@ function startInfoPolling() {
     try {
       const i = await invoke<ServerInfo>('get_server_info')
       info.value = i
+      // 下拉框默认选中当前正在监听的局域网 IP，避免初始显示空白
+      if (!switchingIp.value) selectedIp.value = i.ip || i.ips[0] || ''
       if (i.ready) {
         if (infoTimer !== null) clearInterval(infoTimer)
         infoTimer = null
@@ -238,7 +259,7 @@ onMounted(async () => {
     }),
     await listen<ServerInfo>('server-info', (e) => {
       info.value = e.payload
-      selectedIp.value = e.payload.ip
+      if (!switchingIp.value) selectedIp.value = e.payload.ip || e.payload.ips[0] || ''
       if (e.payload.ready) void refreshQr()
     }),
     // 手机鉴权通过：按设置自动开启系统音频共享
