@@ -4,7 +4,7 @@
 
 - English README: [README.md](README.md)
 - AI 协作指南：[AGENTS.md](AGENTS.md)
-- GitHub Releases（安装包下载）：https://github.com/jahaowu-git/LocalVox/releases
+- GitHub Releases（安装包与免安装版下载）：https://github.com/jahaowu-git/LocalVox/releases
 
 - 产品需求 / 技术架构 / 质量验收三份内部文档仅保存在本地，**不纳入版本库**。
 

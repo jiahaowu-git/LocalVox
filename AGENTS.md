@@ -18,7 +18,7 @@ LocalVox：Windows 10 局域网实时音频桥接桌面软件（Tauri v2 + Rust 
 2. **推送到 GitHub 时必须同步发布安装包。** 只要执行 `git push`，就必须：
    - 重新执行 `npm run tauri build` 生成最新安装包 `src-tauri/target/release/bundle/nsis/LocalVox_<版本>_x64-setup.exe`；
    - 打 tag（`v<版本>`，与 `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 中的版本一致）；
-   - 创建/更新 GitHub Release，上传安装包，并附**详细说明**（新功能、修复、已知问题、安装与升级步骤、校验值）。
+   - 创建/更新 GitHub Release，上传**两个文件**：安装包 `src-tauri/target/release/bundle/nsis/LocalVox_<版本>_x64-setup.exe` 和免安装版（将 `src-tauri/target/release/local-vox.exe` 复制为 `LocalVox_<版本>_x64-portable.exe`），并附**详细说明**（新功能、修复、已知问题、安装与升级步骤、两个文件的 SHA-256）。
 3. **不要提交构建产物到仓库**：`node_modules/`、`dist/`、`dist-mobile/`、`src-tauri/target/` 已在 `.gitignore`；安装包只通过 Release 附件分发。
 4. **保持文档同步**：行为变更需同步更新 README.md 与 README-CN.md；技术偏差（例如 WebView2 不支持 `getDisplayMedia` 而改用 WASAPI Loopback）必须写入 README 的“差异说明”。
 
@@ -69,9 +69,10 @@ npm run tauri build
 git add -A && git commit -m "feat: ..." && git tag vX.Y.Z
 # 3) 推送
 git push -u origin main --tags
-# 4) 创建 Release 并上传安装包（有 gh 时）
-gh release create vX.Y.Z src-tauri/target/release/bundle/nsis/LocalVox_X.Y.Z_x64-setup.exe --title "LocalVox vX.Y.Z" --notes-file RELEASE_NOTES.md
+# 4) 创建 Release 并上传两个文件（有 gh 时）
+cp src-tauri/target/release/local-vox.exe src-tauri/target/release/LocalVox_X.Y.Z_x64-portable.exe
+gh release create vX.Y.Z src-tauri/target/release/bundle/nsis/LocalVox_X.Y.Z_x64-setup.exe src-tauri/target/release/LocalVox_X.Y.Z_x64-portable.exe --title "LocalVox vX.Y.Z" --notes-file docs/releases/X.Y.Z.md
 # 没有 gh 时使用 GitHub REST API：POST /repos/{owner}/{repo}/releases，然后 POST 到 uploads_url 上传资产。
 ```
 
-Release 说明必须包含：版本与安装包文件名、新功能、修复项、已知问题/待人工验收项、安装与升级步骤、SHA-256 校验值。
+Release 说明必须包含：版本、安装包与免安装版文件名、新功能、修复项、已知问题/待人工验收项、安装与升级步骤、两个文件的 SHA-256 校验值。
