@@ -9,6 +9,7 @@ LocalVox：Windows 10 局域网实时音频桥接桌面软件（Tauri v2 + Rust 
 - 产品需求：`01_LocalVox_产品需求说明文档_PRD.md`
 - 技术架构：`02_LocalVox_技术架构与开发文档.md`
 - 质量验收：`03_LocalVox_质量验收与测试文档_QA.md`
+- **以上三份内部文档仅保存在本地，已在 `.gitignore` 中排除，禁止 `git add` / 提交 / 推送到 GitHub。**
 - 说明文档：`README.md`（英文）/ `README-CN.md`（中文）——两者需同步更新
 
 ## 2. 必须遵守的工作流规则

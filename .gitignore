@@ -10,3 +10,8 @@ src-tauri/target/
 Thumbs.db
 .vscode/
 .idea/
+
+# 内部产品/技术/验收文档仅本地保存，不纳入版本库
+01_LocalVox_产品需求说明文档_PRD.md
+02_LocalVox_技术架构与开发文档.md
+03_LocalVox_质量验收与测试文档_QA.md

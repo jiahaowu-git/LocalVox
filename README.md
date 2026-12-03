@@ -2,7 +2,7 @@
 
 **LocalVox** is a lightweight LAN real-time audio bridge and control app for Windows 10. Open the app, enter the **4-digit pairing code** shown on the desktop in your phone browser, and the phone becomes a full-duplex headset for your PC over a low-latency WebRTC peer-to-peer connection — plus a remote control for the Windows master volume.
 
-- Documentation (Chinese): [Product Requirements](01_LocalVox_产品需求说明文档_PRD.md) · [Technical Architecture](02_LocalVox_技术架构与开发文档.md) · [QA & Acceptance](03_LocalVox_质量验收与测试文档_QA.md)
+- The internal PRD / architecture / QA documents are kept locally and are **not** part of this repository.
 - [中文说明](README-CN.md)
 - Agent / AI contributor guide: [AGENTS.md](AGENTS.md)
 

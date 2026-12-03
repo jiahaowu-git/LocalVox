@@ -6,9 +6,7 @@
 - AI 协作指南：[AGENTS.md](AGENTS.md)
 - GitHub Releases（安装包下载）：https://github.com/jahaowu-git/LocalVox/releases
 
-- 产品需求：`01_LocalVox_产品需求说明文档_PRD.md`
-- 技术架构：`02_LocalVox_技术架构与开发文档.md`
-- 质量验收：`03_LocalVox_质量验收与测试文档_QA.md`
+- 产品需求 / 技术架构 / 质量验收三份内部文档仅保存在本地，**不纳入版本库**。
 
 ## 技术栈
 
