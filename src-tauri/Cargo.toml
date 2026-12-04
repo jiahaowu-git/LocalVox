@@ -1,6 +1,6 @@
 [package]
 name = "local-vox"
-version = "1.0.1"
+version = "1.0.2"
 description = "LocalVox — 局域网实时音频桥接与控制桌面软件"
 authors = ["LocalVox"]
 edition = "2021"
