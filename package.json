@@ -1,6 +1,6 @@
 {
   "name": "local-vox",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "LocalVox — 局域网实时音频桥接与控制桌面软件（手机替代电脑耳麦）",
