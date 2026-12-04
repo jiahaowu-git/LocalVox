@@ -9,8 +9,13 @@ interface CaptureInfo {
   isFloat: boolean
 }
 
-/** 允许的最大调度积压（秒），超过即丢帧重置 */
-const MAX_BACKLOG = 0.1
+/**
+ * 目标调度提前量（秒）。用于吸收采集线程定时精度 + Tauri IPC 到达抖动；
+ * 过小会频繁欠载重置，在手机端表现为周期性的“电流声 / 咔哒声”。
+ */
+const TARGET_LEAD = 0.1
+/** 允许的最大调度积压（秒），超过则丢弃最旧的未调度块，避免延迟累积 */
+const MAX_BACKLOG = 0.25
 
 export interface SignalMessage {
   type: string
@@ -24,6 +29,15 @@ export interface HostCallbacks {
   onVolumeFromMobile: (state: VolumeState) => void
   onSharingChanged: (sharing: boolean) => void
   onPcState: (state: string) => void
+  /** 下行调度异常统计（欠载重同步 / 积压丢块），用于界面诊断 */
+  onGlitch?: (stats: GlitchStats) => void
+}
+
+export interface GlitchStats {
+  /** 欠载后重新同步次数（每次会产生一次短暂停顿） */
+  resyncs: number
+  /** 因积压过大而丢弃的 PCM 块数 */
+  dropped: number
 }
 
 function sendSignal(msg: SignalMessage) {
@@ -53,6 +67,9 @@ export class WebRtcHost {
   private pendingChunks: ArrayBuffer[] = []
   private scheduledNodes: AudioBufferSourceNode[] = []
   private nextTime = 0
+  private primed = false
+  private resyncs = 0
+  private dropped = 0
 
   constructor(private cb: HostCallbacks) {
     this.remoteAudio = document.createElement('audio')
@@ -256,12 +273,14 @@ export class WebRtcHost {
     this.downGain = gain
     this.captureInfo = info
     this.nextTime = 0
+    this.primed = false
+    this.resyncs = 0
+    this.dropped = 0
     this.captureChannel = channel
     this.sysStream = dest.stream
     channel.onmessage = (msg) => {
       const buf = msg as ArrayBuffer
       if (!this.captureCtx) return
-      if (this.pendingChunks.length > 50) this.pendingChunks.shift()
       this.pendingChunks.push(buf)
       this.flushChunks()
     }
@@ -280,6 +299,31 @@ export class WebRtcHost {
     const bytesPerSample = info.bitsPerSample / 8
     const frameBytes = info.channels * bytesPerSample
     while (this.pendingChunks.length) {
+      const now = ctx.currentTime
+      const backlog = this.nextTime - now
+      if (backlog < 0) {
+        // 欠载：已排期的时间轴播完了。重新以目标提前量起步（会产生一次短暂停顿）
+        if (this.primed) {
+          this.resyncs++
+          this.reportGlitch()
+        }
+        this.nextTime = now + TARGET_LEAD
+      } else if (backlog > MAX_BACKLOG) {
+        // 积压过大：只丢弃最旧的“尚未调度”数据，不打断已在播放的节点（硬停会产生爆音）
+        let over = backlog - TARGET_LEAD
+        let droppedBytes = 0
+        while (over > 0 && this.pendingChunks.length > 1) {
+          const b = this.pendingChunks.shift()!
+          over -= b.byteLength / frameBytes / info.sampleRate
+          droppedBytes += b.byteLength
+          this.dropped++
+        }
+        if (droppedBytes) {
+          this.nextTime = Math.max(this.nextTime - droppedBytes / frameBytes / info.sampleRate, now + 0.005)
+          this.reportGlitch()
+        }
+      }
+      this.primed = true
       const buf = this.pendingChunks.shift()!
       const frames = Math.floor(buf.byteLength / frameBytes)
       if (frames === 0) continue
@@ -296,17 +340,6 @@ export class WebRtcHost {
       const node = ctx.createBufferSource()
       node.buffer = audioBuf
       node.connect(dest)
-      const now = ctx.currentTime
-      const backlog = this.nextTime - now
-      if (backlog < 0.03) {
-        // 欠载 / 首块 / 长时间静音后重新播放：重新以 60ms 抖动缓冲起步
-        this.nextTime = now + 0.06
-      } else if (backlog > MAX_BACKLOG) {
-        // 积压超过 100ms：停止尚未播放的已排期节点并丢弃待处理块，避免延迟累积
-        this.dropScheduled()
-        this.pendingChunks = []
-        this.nextTime = now + 0.06
-      }
       node.onended = () => {
         const i = this.scheduledNodes.indexOf(node)
         if (i >= 0) this.scheduledNodes.splice(i, 1)
@@ -315,6 +348,10 @@ export class WebRtcHost {
       node.start(this.nextTime)
       this.nextTime += audioBuf.duration
     }
+  }
+
+  private reportGlitch() {
+    this.cb.onGlitch?.({ resyncs: this.resyncs, dropped: this.dropped })
   }
 
   /** 停止所有已排期但尚未播完的节点（已过的部分不可撤销，未来部分直接丢弃） */
@@ -337,6 +374,10 @@ export class WebRtcHost {
     this.pendingChunks = []
     this.dropScheduled()
     this.captureInfo = null
+    this.primed = false
+    this.resyncs = 0
+    this.dropped = 0
+    this.reportGlitch()
     const ctx = this.captureCtx
     this.captureCtx = null
     this.captureDest = null

@@ -61,7 +61,13 @@ struct Running {
     capture: IAudioCaptureClient,
     channel: Channel<InvokeResponseBody>,
     format: Format,
+    /// 合并缓冲：WASAPI 每 10ms 出一个包，直接经 IPC 逐包推送会产生大量小消息
+    pending: Vec<u8>,
+    pending_frames: u32,
 }
+
+/// 合并发送的时长（毫秒）。降低 IPC 消息频率，减少前端到达抖动
+const BATCH_MS: u32 = 30;
 
 pub struct CaptureHandle {
     tx: Sender<CaptureCommand>,
@@ -193,6 +199,8 @@ fn start_loopback(channel: Channel<InvokeResponseBody>) -> Result<Running, Strin
             capture,
             channel,
             format: fmtinfo,
+            pending: Vec::new(),
+            pending_frames: 0,
         })
     }
 }
@@ -208,16 +216,21 @@ fn pump(r: &mut Running) -> Result<(), String> {
                 .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                 .map_err(|e| e.to_string())?;
             let bytes = frames as usize * r.format.block_align as usize;
-            let chunk = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                vec![0u8; bytes]
+            if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                r.pending.resize(r.pending.len() + bytes, 0);
             } else {
-                std::slice::from_raw_parts(data, bytes).to_vec()
-            };
+                r.pending.extend_from_slice(std::slice::from_raw_parts(data, bytes));
+            }
+            r.pending_frames += frames;
             r.capture.ReleaseBuffer(frames).map_err(|e| e.to_string())?;
-            // 块过小则合并到下一包（降低 IPC 频率）
-            r.channel
-                .send(InvokeResponseBody::Raw(chunk))
-                .map_err(|e| format!("推送音频块失败: {e}"))?;
+            // 合并到约 BATCH_MS 再推送，降低 IPC 频率与到达抖动
+            if r.pending_frames * 1000 >= r.format.sample_rate * BATCH_MS {
+                let chunk = std::mem::take(&mut r.pending);
+                r.pending_frames = 0;
+                r.channel
+                    .send(InvokeResponseBody::Raw(chunk))
+                    .map_err(|e| format!("推送音频块失败: {e}"))?;
+            }
             packet = r.capture.GetNextPacketSize().map_err(|e| e.to_string())?;
         }
         Ok(())

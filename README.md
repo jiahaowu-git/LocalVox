@@ -35,7 +35,7 @@ Tauri v2 · Rust · Vue 3 · TypeScript · Vite · WebRTC · Windows COM / WASAP
 └── scripts/                         # icon generator, protocol QA, clean-env launcher
 ```
 
-> **Note on system-audio capture:** WebView2 does not implement `getDisplayMedia`, so the desktop captures system audio in Rust via WASAPI loopback (`AUDCLNT_STREAMFLAGS_LOOPBACK`) and feeds raw PCM to the WebView through a Tauri binary channel; the web layer schedules it with `AudioBufferSourceNode` into WebRTC (no AEC/NS/AGC, 100 ms backlog drop). See README-CN.md for details.
+> **Note on system-audio capture:** WebView2 does not implement `getDisplayMedia`, so the desktop captures system audio in Rust via WASAPI loopback (`AUDCLNT_STREAMFLAGS_LOOPBACK`) and feeds raw PCM to the WebView through a Tauri binary channel; the web layer schedules it with `AudioBufferSourceNode` into WebRTC (no AEC/NS/AGC). Chunks are batched to ~30 ms before the channel and scheduled with a 100 ms lead; a backlog over 250 ms only drops the oldest unscheduled data instead of stopping playing nodes (hard resets caused periodic clicks on the phone). See README-CN.md for details.
 
 ## Getting Started
 

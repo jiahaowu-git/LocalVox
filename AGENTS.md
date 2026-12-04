@@ -47,7 +47,7 @@ scripts/         gen-icons.mjs（图标）、qa-protocol.mjs（协议验收）�
 
 - **单端口 HTTPS + WSS 同源**：手机页面与 `/ws` 必须挂在同一 IP:端口（默认 8443），不可拆分端口。
 - **鉴权规则**：4 位数字码；连续 5 次错误冷却 30 秒；在线时拒绝其他设备（BUSY）；`sessionToken` 用于静默重连，仅在桌面端刷新匹配码/断开时作废。
-- **系统音频**：WebView2 不支持 `getDisplayMedia`，采集必须走 `capture.rs` 的 WASAPI Loopback → Tauri 二进制 Channel → 前端 `AudioBufferSourceNode` 调度；采样率/声道数从 MixFormat 动态获取；积压 > 100ms 必须丢帧重置。
+- **系统音频**：WebView2 不支持 `getDisplayMedia`，采集必须走 `capture.rs` 的 WASAPI Loopback → Tauri 二进制 Channel → 前端 `AudioBufferSourceNode` 调度；采样率/声道数从 MixFormat 动态获取；后端按约 30ms 合并后再经 Channel 推送（降低 IPC 抖动）；前端以 100ms 提前量调度，积压 > 250ms 时只丢弃最旧的未调度块，禁止硬停已排期节点（会产生爆音）。
 - **手机端播放**：必须用原生 `<audio>` 播放电脑音频，禁止用 `AudioContext`（锁屏后会被系统掐断）。
 - **主音量**：`volume.rs` 专用 COM 线程 + 500ms 轮询，变更同时广播桌面 `volume-sync` 事件与手机 `volume:sync` 消息。
 - **视觉规范**：明亮中性色（`#F8FAFC` / `#FFFFFF` / `#0F172A` / `#E2E8F0` / `#2563EB`），严禁暗黑紫青霓虹配色。

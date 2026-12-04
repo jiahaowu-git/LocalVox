@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import QRCode from 'qrcode'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { WebRtcHost } from './webrtcHost'
+import { WebRtcHost, type GlitchStats } from './webrtcHost'
 import type { ServerInfo, VolumeState } from '../shared/protocol'
 
 /** 后端 Core Audio 虚拟声卡检测结果 */
@@ -36,6 +36,8 @@ const volume = ref<VolumeState>({ volume: 0, muted: false })
 const downLevel = ref(0)
 const upLevel = ref(0)
 const volumeDragging = ref(false)
+/** 下行调度异常统计（欠载重同步 / 积压丢块），用于判断手机端杂音来源 */
+const glitch = ref<GlitchStats>({ resyncs: 0, dropped: 0 })
 
 let host: WebRtcHost | null = null
 let unlisteners: UnlistenFn[] = []
@@ -253,6 +255,7 @@ onMounted(async () => {
     },
     onSharingChanged: (v) => (sharing.value = v),
     onPcState: (s) => (pcState.value = s),
+    onGlitch: (g) => (glitch.value = g),
   })
   await host.init()
   unlisteners = [
@@ -403,7 +406,10 @@ onBeforeUnmount(() => {
             <div class="vu-track"><div class="vu-fill" :style="{ width: upLevel + '%' }"></div></div>
             <span class="vu-value mono">{{ upLevel }}</span>
           </div>
-          <p class="muted small">下行：电脑 → 手机　上行：手机 → 电脑</p>
+          <p v-if="glitch.resyncs || glitch.dropped" class="muted small" title="下行调度异常：欠载重同步 / 积压丢块，会在手机端表现为短暂停顿">
+            缓冲重同步 {{ glitch.resyncs }} 次 / 丢帧 {{ glitch.dropped }} 块
+          </p>
+          <p v-else class="muted small">下行：电脑 → 手机　上行：手机 → 电脑</p>
         </div>
 
         <div class="master">
