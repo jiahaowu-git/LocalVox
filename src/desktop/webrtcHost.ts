@@ -138,6 +138,8 @@ export class WebRtcHost {
       void this.remoteAudio.play().catch(() => {})
       this.setupAnalysers()
     }
+    // 控制通道：RTT 测量 + 音量同步的备用通道，必须在首个 offer 之前创建才会随 offer 协商
+    this.bindDataChannel(pc.createDataChannel('control'))
     pc.ondatachannel = (e) => this.bindDataChannel(e.channel)
     pc.oniceconnectionstatechange = () => {
       const s = pc.iceConnectionState
