@@ -71,8 +71,8 @@ export class WebRtcHost {
   }
 
   async init() {
+    // 注意：mobile-paired 由 App.vue 统一处理（自动共享模式下等采集就绪后只发一次 offer，避免双重协商拖慢连接）
     this.unlisteners.push(
-      await listen('mobile-paired', () => void this.createOffer()),
       await listen('mobile-disconnected', () => this.onDisconnected()),
       await listen<SignalMessage>('signal-from-mobile', (e) => void this.onSignal(e.payload)),
     )

@@ -265,9 +265,19 @@ onMounted(async () => {
       if (!switchingIp.value) selectedIp.value = e.payload.ip || e.payload.ips[0] || ''
       if (e.payload.ready) void refreshQr()
     }),
-    // 手机鉴权通过：按设置自动开启系统音频共享
+    // 手机鉴权通过：按设置自动开启系统音频共享。
+    // 协商统一在此发起一次（采集就绪后随音轨一起 offer），避免先发空 offer 再重协商拖慢连接
     await listen('mobile-paired', async () => {
-      if (!autoShare.value || sharing.value || !host) return
+      if (!host) return
+      if (!autoShare.value) {
+        void host.createOffer()
+        return
+      }
+      if (sharing.value) {
+        // 手机断线重连：采集仍在进行，直接重新协商
+        void host.createOffer()
+        return
+      }
       try {
         await host.startSystemAudio()
       } catch (e) {

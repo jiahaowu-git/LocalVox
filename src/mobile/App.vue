@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, nextTick } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
 import { WebRtcClient, type ClientState } from './webrtcClient'
 import { KeepAlive } from './keepAlive'
 import type { VolumeState } from '../shared/protocol'
@@ -7,6 +7,8 @@ import type { VolumeState } from '../shared/protocol'
 const digits = ref(['', '', '', ''])
 const inputs = ref<HTMLInputElement[]>([])
 const state = ref<ClientState>('idle')
+/** 转圈已等待的秒数，便于判断慢在哪一步 */
+const connectElapsed = ref(0)
 const errorMsg = ref('')
 const cooldown = ref(0)
 const volume = ref<VolumeState>({ volume: 0, muted: false })
@@ -18,11 +20,23 @@ const dragging = ref(false)
 let client: WebRtcClient
 const keepAlive = new KeepAlive()
 let cooldownTimer: number | null = null
+let connectTimer: number | null = null
 let volumeTimer: number | null = null
 let pendingVolume: VolumeState | null = null
 
 const isConnected = computed(() => state.value === 'connected' || state.value === 'reconnecting')
 const code = computed(() => digits.value.join(''))
+
+// “正在连接电脑…”期间每秒更新已等待时间
+watch(state, (s) => {
+  if (connectTimer !== null) {
+    clearInterval(connectTimer)
+    connectTimer = null
+  }
+  if (s !== 'connecting') return
+  connectElapsed.value = 0
+  connectTimer = window.setInterval(() => (connectElapsed.value += 1), 1000)
+})
 
 function setDigit(i: number, v: string) {
   const ch = v.replace(/\D/g, '').slice(-1)
@@ -131,6 +145,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   keepAlive.release()
+  if (connectTimer !== null) clearInterval(connectTimer)
   client?.disconnect()
 })
 </script>
@@ -173,7 +188,7 @@ onBeforeUnmount(() => {
     <!-- 连接中 -->
     <div v-else-if="state === 'connecting'" class="center-box">
       <div class="spinner"></div>
-      <p class="muted">正在连接电脑…</p>
+      <p class="muted">正在连接电脑… {{ connectElapsed }} 秒</p>
       <p class="hint muted">请确认已点击“继续访问”信任证书，且手机未开启代理 / VPN</p>
     </div>
 
