@@ -67,6 +67,8 @@ VB-CABLE detection is double-checked: the desktop first briefly requests microph
 
 The system volume also applies to what the phone hears: WASAPI loopback captures audio *before* the master volume, so the desktop inserts a gain node on the downlink that follows master volume/mute (perceptual curve). Sliding the phone's volume slider therefore changes both the PC speakers and the downlink level.
 
+After pairing, the phone shows a control panel with the LocalVox brand, the connected PC (name + address, sent by the desktop on successful auth), RTT, audio-link state, session time, the master-volume slider/mute and live mic / PC-audio status. The control DataChannel is created by the desktop before the first offer, so RTT and the DataChannel volume sync actually work.
+
 Closing the window minimises to the system tray and keeps the bridge alive; right-click the tray icon to show the window or quit.
 
 ## Protocol QA (automated)

@@ -142,6 +142,19 @@ fn current_volume(app: &AppHandle) -> VolumeState {
         .unwrap_or(VolumeState { volume: 0, muted: false })
 }
 
+/// 下发给手机端展示的电脑信息：设备名称 + 当前监听地址
+fn host_info(state: &ServerState) -> serde_json::Value {
+    let (ip, port) = {
+        let info = state.info.lock().unwrap();
+        (info.ip.clone(), info.port)
+    };
+    let name = std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "我的电脑".to_string());
+    serde_json::json!({ "name": name, "address": format!("{ip}:{port}") })
+}
+
 /// 向已连接手机广播 volume:sync（WSS 通道）
 pub fn broadcast_volume_sync(pairing: &Arc<Mutex<PairingState>>, state: VolumeState) {
     let msg = serde_json::json!({ "type": "volume:sync", "payload": state });
@@ -573,7 +586,12 @@ async fn handle_socket(mut socket: WebSocket, app: AppHandle) {
                             let vol = current_volume(&app);
                             let resp = serde_json::json!({
                                 "type": "auth:ok",
-                                "payload": { "sessionToken": token, "volume": vol.volume, "muted": vol.muted }
+                                "payload": {
+                                    "sessionToken": token,
+                                    "volume": vol.volume,
+                                    "muted": vol.muted,
+                                    "host": host_info(&state),
+                                }
                             });
                             if socket.send(Message::Text(resp.to_string().into())).await.is_err() { break; }
                             {

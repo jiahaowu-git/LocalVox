@@ -2,13 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
 import { WebRtcClient, type ClientState } from './webrtcClient'
 import { KeepAlive } from './keepAlive'
-import type { VolumeState } from '../shared/protocol'
+import type { HostInfo, VolumeState } from '../shared/protocol'
 
 const digits = ref(['', '', '', ''])
 const inputs = ref<HTMLInputElement[]>([])
 const state = ref<ClientState>('idle')
 /** 转圈已等待的秒数，便于判断慢在哪一步 */
 const connectElapsed = ref(0)
+/** 已连接的电脑信息（鉴权成功后由服务端下发） */
+const host = ref<HostInfo | null>(null)
+const pcState = ref('new')
+const remoteAudio = ref(false)
+const sessionSeconds = ref(0)
 const errorMsg = ref('')
 const cooldown = ref(0)
 const volume = ref<VolumeState>({ volume: 0, muted: false })
@@ -25,18 +30,53 @@ let volumeTimer: number | null = null
 let pendingVolume: VolumeState | null = null
 
 const isConnected = computed(() => state.value === 'connected' || state.value === 'reconnecting')
+const isOnline = computed(() => state.value === 'connected')
 const code = computed(() => digits.value.join(''))
 
-// “正在连接电脑…”期间每秒更新已等待时间
+let connectedAt: number | null = null
+
+// 每秒刷新：转圈等待时长 / 已连接会话时长
 watch(state, (s) => {
   if (connectTimer !== null) {
     clearInterval(connectTimer)
     connectTimer = null
   }
-  if (s !== 'connecting') return
-  connectElapsed.value = 0
-  connectTimer = window.setInterval(() => (connectElapsed.value += 1), 1000)
+  if (s === 'connecting') connectElapsed.value = 0
+  if (s === 'connected' && connectedAt === null) connectedAt = Date.now()
+  if (s === 'idle' || s === 'kicked') {
+    connectedAt = null
+    sessionSeconds.value = 0
+    host.value = null
+    remoteAudio.value = false
+    pcState.value = 'new'
+    return
+  }
+  if (s !== 'connecting' && s !== 'connected' && s !== 'reconnecting') return
+  connectTimer = window.setInterval(() => {
+    if (state.value === 'connecting') connectElapsed.value += 1
+    if (connectedAt !== null) sessionSeconds.value = Math.floor((Date.now() - connectedAt) / 1000)
+  }, 1000)
 })
+
+const linkText = computed(() => {
+  const s = pcState.value
+  if (s === 'connected') return '已建立'
+  if (s === 'connecting') return '连接中'
+  if (s === 'failed') return '连接失败'
+  return '协商中'
+})
+
+const sessionText = computed(() => {
+  const total = sessionSeconds.value
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  const mm = String(m).padStart(2, '0')
+  const ss = String(sec).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+})
+
+const hostAddress = computed(() => host.value?.address || location.host)
 
 function setDigit(i: number, v: string) {
   const ch = v.replace(/\D/g, '').slice(-1)
@@ -137,6 +177,9 @@ onMounted(async () => {
       micOk.value = ok
       micError.value = err ?? ''
     },
+    onHost: (h) => (host.value = h),
+    onPcState: (s) => (pcState.value = s),
+    onRemoteAudio: (active) => (remoteAudio.value = active),
   })
   // 页面刷新/锁屏后恢复：若已有 sessionToken 则静默重连
   if (client.hasToken) client.reconnectWithToken()
@@ -194,18 +237,57 @@ onBeforeUnmount(() => {
 
     <!-- 已连接态：控制面板 -->
     <div v-else class="panel">
-      <header class="status">
-        <span class="badge" :class="state === 'connected' ? 'ok' : 'warn'">
-          <span class="dot"></span>{{ state === 'connected' ? '已连接' : '网络波动，正在重连…' }}
+      <!-- 品牌栏 -->
+      <header class="top">
+        <div class="brand">
+          <span class="logo logo-sm">LV</span>
+          <div class="brand-text">
+            <span class="brand-name">LocalVox</span>
+            <span class="brand-sub">无线耳麦 · 局域网直连</span>
+          </div>
+        </div>
+        <span class="badge" :class="isOnline ? 'ok' : 'warn'">
+          <span class="dot"></span>{{ isOnline ? '已连接' : '重连中' }}
         </span>
-        <span v-if="latency !== null" class="muted mono">延迟 {{ latency }} ms</span>
       </header>
 
-      <section class="card vol-card">
-        <div class="vol-head">
-          <span class="muted">电脑主音量</span>
-          <span class="vol-value mono">{{ Math.round(volume.volume) }}</span>
+      <!-- 已连接的电脑 -->
+      <section class="card pc-card">
+        <div class="pc-main">
+          <div class="pc-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
+          </div>
+          <div class="pc-meta">
+            <span class="pc-name">{{ host?.name || '我的电脑' }}</span>
+            <span class="pc-addr mono">{{ hostAddress }}</span>
+          </div>
         </div>
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">延迟</span>
+            <span class="stat-value mono">{{ latency === null ? '--' : latency }}<small v-if="latency !== null">ms</small></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">音频链路</span>
+            <span class="stat-value">{{ linkText }}</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">已连接</span>
+            <span class="stat-value mono">{{ sessionText }}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 电脑主音量 -->
+      <section class="card vol-card">
+        <div class="card-head">
+          <span class="card-title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /></svg>
+            电脑主音量
+          </span>
+          <span v-if="volume.muted" class="badge err"><span class="dot"></span>已静音</span>
+        </div>
+        <div class="vol-value mono">{{ Math.round(volume.volume) }}<small>%</small></div>
         <input
           class="vol-slider"
           type="range"
@@ -219,20 +301,40 @@ onBeforeUnmount(() => {
           @pointercancel="dragging = false"
           @input="onSliderInput"
         />
-        <div class="vol-actions">
-          <button class="mute" :class="{ muted: volume.muted }" @click="toggleMute">
-            {{ volume.muted ? '取消静音' : '静音' }}
-          </button>
-        </div>
+        <div class="vol-scale mono"><span>0</span><span>50</span><span>100</span></div>
+        <button class="mute" :class="{ muted: volume.muted }" @click="toggleMute">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9v6h4l5 4V5L8 9H4z" />
+            <path v-if="volume.muted" d="M16 9l5 6M21 9l-5 6" />
+            <path v-else d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+          </svg>
+          {{ volume.muted ? '取消静音' : '静音' }}
+        </button>
       </section>
 
-      <section class="card mic-card">
-        <span class="badge" :class="micOk === false ? 'err' : micOk ? 'ok' : 'warn'">
-          <span class="dot"></span>{{ micOk === false ? '麦克风不可用' : micOk ? '麦克风已开启' : '麦克风准备中' }}
-        </span>
-        <p v-if="micError" class="hint err">{{ micError }}</p>
-        <p v-else class="hint muted">说话将通过电脑虚拟声卡传入</p>
-      </section>
+      <!-- 音频状态 -->
+      <div class="duo">
+        <section class="card mini">
+          <span class="mini-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+          </span>
+          <span class="mini-title">手机麦克风</span>
+          <span class="badge" :class="micOk === false ? 'err' : micOk ? 'ok' : 'warn'">
+            <span class="dot"></span>{{ micOk === false ? '不可用' : micOk ? '已开启' : '准备中' }}
+          </span>
+        </section>
+        <section class="card mini">
+          <span class="mini-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7" /></svg>
+          </span>
+          <span class="mini-title">电脑声音</span>
+          <span class="badge" :class="remoteAudio ? 'ok' : ''">
+            <span class="dot"></span>{{ remoteAudio ? '接收中' : '未开启' }}
+          </span>
+        </section>
+      </div>
+      <p v-if="micError" class="hint err left">{{ micError }}</p>
+      <p v-else-if="micOk" class="hint muted left">说话将通过电脑虚拟声卡传入</p>
 
       <button class="danger wide" @click="disconnect">断开连接</button>
     </div>

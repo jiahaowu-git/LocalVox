@@ -122,11 +122,6 @@
   margin: 0 auto;
   padding: 8px 0 12px;
 }
-.status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
 .panel .card {
   padding: 18px;
   display: flex;
@@ -134,15 +129,158 @@
   gap: 12px;
 }
 
-.vol-head {
+/* 品牌栏 */
+.top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.logo-sm {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 17px;
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.brand-name {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.brand-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 已连接的电脑 */
+.pc-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.pc-icon {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--primary-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pc-icon svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pc-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+.pc-name {
+  font-size: 18px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pc-addr {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+.stat + .stat {
+  border-left: 1px solid var(--border);
+}
+.stat-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.stat-value {
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.stat-value small {
+  font-size: 12px;
+  font-weight: 600;
+  margin-left: 2px;
+  color: var(--text-muted);
+}
+
+/* 卡片标题行 */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.card-title svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .vol-value {
-  font-size: 40px;
+  font-size: 48px;
   font-weight: 700;
   line-height: 1;
+}
+.vol-value small {
+  font-size: 22px;
+  font-weight: 600;
+  margin-left: 2px;
+  color: var(--text-muted);
+}
+.vol-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: -6px;
 }
 .vol-slider {
   -webkit-appearance: none;
@@ -194,6 +332,19 @@
   font-size: 16px;
   font-weight: 600;
   border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.mute svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .mute.muted {
   background: var(--danger-soft);
@@ -201,10 +352,46 @@
   color: var(--danger);
 }
 
-.mic-card .hint {
+/* 音频状态双卡 */
+.duo {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.mini {
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 14px 12px;
+}
+.mini-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mini-icon svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mini-title {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.hint.left {
   text-align: left;
 }
 .panel > .danger {
   padding: 12px;
   font-size: 15px;
+  margin-top: 2px;
 }

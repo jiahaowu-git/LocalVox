@@ -1,4 +1,4 @@
-import type { AuthErrorReason, DataChannelMessage, ServerMessage, VolumeState } from '../shared/protocol'
+import type { AuthErrorReason, DataChannelMessage, HostInfo, ServerMessage, VolumeState } from '../shared/protocol'
 
 export type ClientState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'kicked'
 
@@ -8,6 +8,12 @@ export interface ClientCallbacks {
   onVolumeSync: (state: VolumeState) => void
   onLatency: (ms: number | null) => void
   onMic: (ok: boolean, error?: string) => void
+  /** 鉴权成功：电脑名称与地址 */
+  onHost: (host: HostInfo) => void
+  /** 音视频链路状态（RTCPeerConnection.connectionState） */
+  onPcState: (state: string) => void
+  /** 是否正在接收电脑声音（远端音轨有数据） */
+  onRemoteAudio: (active: boolean) => void
 }
 
 const TOKEN_KEY = 'localvox.sessionToken'
@@ -174,6 +180,7 @@ export class WebRtcClient {
         sessionStorage.setItem(TOKEN_KEY, msg.payload.sessionToken)
         this.pendingCode = undefined
         this.cb.onVolumeSync({ volume: msg.payload.volume, muted: msg.payload.muted })
+        if (msg.payload.host) this.cb.onHost(msg.payload.host)
         this.cb.onState('connected')
         await this.ensureMic()
         break
@@ -259,8 +266,16 @@ export class WebRtcClient {
       const stream = e.streams[0] ?? new MediaStream([e.track])
       this.remoteAudio.srcObject = stream
       void this.remoteAudio.play().catch(() => {})
+      // 音轨收到数据 / 暂停 / 结束时同步给 UI
+      const track = e.track
+      const sync = () => this.cb.onRemoteAudio(track.readyState === 'live' && !track.muted)
+      track.onunmute = sync
+      track.onmute = sync
+      track.onended = sync
+      sync()
     }
     pc.ondatachannel = (e) => this.bindDataChannel(e.channel)
+    pc.onconnectionstatechange = () => this.cb.onPcState(pc.connectionState)
     pc.oniceconnectionstatechange = () => {
       const s = pc.iceConnectionState
       if (s === 'disconnected' || s === 'failed') {
@@ -330,6 +345,8 @@ export class WebRtcClient {
     this.pc = null
     this.remoteAudio.srcObject = null
     this.cb.onLatency(null)
+    this.cb.onPcState('closed')
+    this.cb.onRemoteAudio(false)
   }
 
   disconnect() {
