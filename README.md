@@ -65,6 +65,8 @@ npm run tauri build        # installer: src-tauri/target/release/bundle/nsis/Loc
 
 VB-CABLE detection is double-checked: the desktop first briefly requests microphone access so WebView2 exposes real device labels for `enumerateDevices()` / `setSinkId()` (the stream is released immediately), and the Rust backend independently enumerates active render/capture endpoints through Windows Core Audio (`IMMDeviceEnumerator`). Either hit marks VB-CABLE as ready, so a denied permission no longer shows “未安装” for an installed driver.
 
+The system volume also applies to what the phone hears: WASAPI loopback captures audio *before* the master volume, so the desktop inserts a gain node on the downlink that follows master volume/mute (perceptual curve). Sliding the phone's volume slider therefore changes both the PC speakers and the downlink level.
+
 Closing the window minimises to the system tray and keeps the bridge alive; right-click the tray icon to show the window or quit.
 
 ## Protocol QA (automated)

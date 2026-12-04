@@ -45,6 +45,10 @@ export class WebRtcHost {
   private captureChannel: Channel<ArrayBuffer> | null = null
   private captureCtx: AudioContext | null = null
   private captureDest: MediaStreamAudioDestinationNode | null = null
+  /** 下行主音量增益：环回采集的是系统主音量之前的声音，这里补上主音量/静音后再送手机 */
+  private downGain: GainNode | null = null
+  private masterVolume = 1
+  private masterMuted = false
   private captureInfo: CaptureInfo | null = null
   private pendingChunks: ArrayBuffer[] = []
   private scheduledNodes: AudioBufferSourceNode[] = []
@@ -216,6 +220,25 @@ export class WebRtcHost {
 
   // ---------- 系统音频捕获 ----------
 
+  /**
+   * 同步系统主音量到下行链路。WASAPI 环回采集的是应用混音之后、主音量之前的声音，
+   * 若不补上增益，手机端调节电脑音量时听到的响度不会变化。
+   */
+  setMasterVolume(state: VolumeState) {
+    this.masterVolume = state.volume / 100
+    this.masterMuted = state.muted
+    const gain = this.downGain
+    if (!gain) return
+    const target = this.downlinkGain()
+    // 20ms 平滑过渡，避免拖动音量条时出现爆音
+    gain.gain.setTargetAtTime(target, gain.context.currentTime, 0.02)
+  }
+
+  /** Windows 主音量是感知曲线（50% 约为 -12dB），用平方曲线近似，使手机听感与扬声器一致 */
+  private downlinkGain() {
+    return this.masterMuted ? 0 : this.masterVolume * this.masterVolume
+  }
+
   async startSystemAudio(): Promise<void> {
     if (this.captureCtx) return
     // 不做 AEC / NS / AGC 处理，保持 48kHz 双声道高保真；Rust 端以 WASAPI 环回采集原始 PCM
@@ -223,8 +246,12 @@ export class WebRtcHost {
     const info = await invoke<CaptureInfo>('start_capture', { onChunk: channel })
     const ctx = new AudioContext({ sampleRate: info.sampleRate, latencyHint: 'interactive' })
     const dest = ctx.createMediaStreamDestination()
+    const gain = ctx.createGain()
+    gain.gain.value = this.downlinkGain()
+    gain.connect(dest)
     this.captureCtx = ctx
     this.captureDest = dest
+    this.downGain = gain
     this.captureInfo = info
     this.nextTime = 0
     this.captureChannel = channel
@@ -245,7 +272,7 @@ export class WebRtcHost {
   /** 将 PCM 块按时间轴调度到 MediaStreamDestination，形成连续的系统声音轨道 */
   private flushChunks() {
     const ctx = this.captureCtx
-    const dest = this.captureDest
+    const dest = this.downGain ?? this.captureDest
     const info = this.captureInfo
     if (!ctx || !dest || !info) return
     const bytesPerSample = info.bitsPerSample / 8
@@ -311,6 +338,7 @@ export class WebRtcHost {
     const ctx = this.captureCtx
     this.captureCtx = null
     this.captureDest = null
+    this.downGain = null
     this.sysStream?.getTracks().forEach((t) => t.stop())
     this.sysStream = null
     this.setupAnalysers()

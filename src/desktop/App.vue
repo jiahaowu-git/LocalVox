@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
+import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import QRCode from 'qrcode'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -186,6 +186,9 @@ function dismissError() {
   errorText.value = ''
 }
 
+// 主音量变化（本地拖动 / 手机控制 / 系统热键）统一同步到下行链路增益
+watch(volume, (v) => host?.setMasterVolume(v))
+
 // ---------- 主音量条：点击/拖动调节 ----------
 
 function volumeFromEvent(e: PointerEvent): number {
@@ -273,6 +276,7 @@ onMounted(async () => {
     }),
   ]
   volume.value = await invoke<VolumeState>('get_volume')
+  host.setMasterVolume(volume.value)
   startInfoPolling()
   await refreshDevices()
   navigator.mediaDevices.addEventListener?.('devicechange', refreshDevices)

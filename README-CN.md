@@ -59,6 +59,8 @@ $env:Path = "E:\devsoftware\cargo\bin;$env:Path"
 
 VB-CABLE 检测为双重校验：桌面端先短暂申请麦克风权限，让 WebView2 为 `enumerateDevices()` / `setSinkId()` 暴露真实设备名（拿到流后立即释放）；Rust 后端同时通过 Windows Core Audio（`IMMDeviceEnumerator`）枚举活跃的渲染/捕获端点。任一命中即判定 VB-CABLE 已就绪，即使权限被拒绝也不会把已安装的驱动误报为“未安装”。
 
+系统主音量同样作用于手机听到的声音：WASAPI 环回采集的是主音量*之前*的数据，桌面端在下行链路上插入跟随主音量/静音的增益节点（感知曲线），因此用手机调音量时，电脑扬声器与下行响度会同步变化。
+
 关闭窗口将最小化到系统托盘保持音频桥接；右键托盘图标可“显示主界面”或“彻底退出”。
 
 ## 与技术文档的差异说明
