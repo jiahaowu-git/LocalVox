@@ -17,7 +17,11 @@ export type ServerMessage =
   | { type: 'volume:sync'; payload: VolumeState }
   | { type: 'kicked'; payload?: { reason?: string } }
 
-export type AuthErrorReason = 'INVALID_CODE' | 'BUSY' | 'RATE_LIMITED'
+/**
+ * 鉴权/连接失败原因。INVALID_CODE | BUSY | RATE_LIMITED 由服务端下发；
+ * NETWORK | TIMEOUT 仅由手机端本地产生（WSS 建连失败 / 超时）。
+ */
+export type AuthErrorReason = 'INVALID_CODE' | 'BUSY' | 'RATE_LIMITED' | 'NETWORK' | 'TIMEOUT'
 
 export interface VolumeState {
   volume: number

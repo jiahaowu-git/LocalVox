@@ -12,6 +12,11 @@ export interface ClientCallbacks {
 
 const TOKEN_KEY = 'localvox.sessionToken'
 
+/** 建立 WSS 并完成鉴权的最长时间，超过则判定为网络不通并给出明确提示 */
+const CONNECT_TIMEOUT_MS = 10000
+const NETWORK_ERROR_TEXT = '无法建立与电脑的加密连接。请确认手机与电脑在同一 Wi-Fi，关闭手机上的代理/VPN 后重试'
+const TIMEOUT_ERROR_TEXT = '连接电脑超时。请确认电脑端 LocalVox 正在运行，且手机与电脑在同一 Wi-Fi'
+
 export class WebRtcClient {
   readonly remoteAudio: HTMLAudioElement
   private ws: WebSocket | null = null
@@ -25,6 +30,8 @@ export class WebRtcClient {
   private pingTimer: number | null = null
   private lastVolume: VolumeState | null = null
   private wsUrl: string
+  private authed = false
+  private connectTimer: number | null = null
 
   constructor(private cb: ClientCallbacks) {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -60,9 +67,11 @@ export class WebRtcClient {
 
   private openSocket() {
     this.closeSocket()
+    this.authed = false
     this.cb.onState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting')
     const ws = new WebSocket(this.wsUrl)
     this.ws = ws
+    this.armConnectTimeout()
     ws.onopen = () => {
       const token = sessionStorage.getItem(TOKEN_KEY)
       const payload: { code?: string; sessionToken?: string } = {}
@@ -74,11 +83,39 @@ export class WebRtcClient {
     ws.onclose = () => {
       if (this.ws !== ws) return
       this.ws = null
+      this.clearConnectTimeout()
       this.teardownPc()
       if (!this.manualClose && this.hasToken) this.scheduleReconnect()
-      else this.cb.onState(this.manualClose ? 'kicked' : 'idle')
+      else {
+        // 首次配对阶段连接被直接断开：鉴权尚未通过，说明是网络/代理/证书问题而非匹配码错误
+        const networkFail = !this.manualClose && !this.authed
+        if (networkFail) this.manualClose = true
+        this.cb.onState(this.manualClose ? 'kicked' : 'idle')
+        if (networkFail) this.cb.onAuthError('NETWORK', NETWORK_ERROR_TEXT)
+      }
     }
     ws.onerror = () => {}
+  }
+
+  /** 首次配对时若 WSS 迟迟无法完成鉴权，超时终止并提示，避免无限转圈 */
+  private armConnectTimeout() {
+    this.clearConnectTimeout()
+    if (this.reconnectAttempts > 0) return
+    this.connectTimer = window.setTimeout(() => {
+      this.connectTimer = null
+      this.manualClose = true
+      this.closeSocket()
+      this.teardownPc()
+      this.cb.onState('idle')
+      this.cb.onAuthError('TIMEOUT', TIMEOUT_ERROR_TEXT)
+    }, CONNECT_TIMEOUT_MS)
+  }
+
+  private clearConnectTimeout() {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer)
+      this.connectTimer = null
+    }
   }
 
   private scheduleReconnect() {
@@ -131,6 +168,8 @@ export class WebRtcClient {
     }
     switch (msg.type) {
       case 'auth:ok': {
+        this.authed = true
+        this.clearConnectTimeout()
         this.reconnectAttempts = 0
         sessionStorage.setItem(TOKEN_KEY, msg.payload.sessionToken)
         this.pendingCode = undefined
@@ -140,6 +179,7 @@ export class WebRtcClient {
         break
       }
       case 'auth:error': {
+        this.clearConnectTimeout()
         const { reason } = msg.payload
         if (reason === 'BUSY' && !this.pendingCode) {
           // 重连令牌已被桌面端作废（刷新匹配码/断开设备），停止静默重试
@@ -169,6 +209,7 @@ export class WebRtcClient {
         this.cb.onVolumeSync(msg.payload)
         break
       case 'kicked':
+        this.clearConnectTimeout()
         this.manualClose = true
         sessionStorage.removeItem(TOKEN_KEY)
         this.closeSocket()
@@ -294,6 +335,7 @@ export class WebRtcClient {
   disconnect() {
     this.manualClose = true
     this.clearReconnect()
+    this.clearConnectTimeout()
     sessionStorage.removeItem(TOKEN_KEY)
     this.closeSocket()
     this.micStream?.getTracks().forEach((t) => t.stop())

@@ -174,6 +174,7 @@ onBeforeUnmount(() => {
     <div v-else-if="state === 'connecting'" class="center-box">
       <div class="spinner"></div>
       <p class="muted">正在连接电脑…</p>
+      <p class="hint muted">请确认已点击“继续访问”信任证书，且手机未开启代理 / VPN</p>
     </div>
 
     <!-- 已连接态：控制面板 -->

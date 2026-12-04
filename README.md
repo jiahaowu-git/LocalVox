@@ -71,6 +71,8 @@ Closing the window minimises to the system tray and keeps the bridge alive; righ
 
 ## Protocol QA (automated)
 
+Troubleshooting: if the phone stays on “正在连接电脑…” (the pairing code has not been acknowledged yet), the WebSocket to the PC is blocked on the phone side — disable proxy/VPN apps on the phone, use Chrome/Safari/Edge and accept the self-signed certificate. The phone now gives up after 10 s with an explicit message instead of spinning forever.
+
 With the desktop app running:
 
 ```bash
