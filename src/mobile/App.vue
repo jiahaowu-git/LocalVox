@@ -14,6 +14,9 @@ const host = ref<HostInfo | null>(null)
 const pcState = ref('new')
 const remoteAudio = ref(false)
 const sessionSeconds = ref(0)
+/** 断线自动重连：第几次尝试、多少秒后发起 */
+const reconnectAttempt = ref(0)
+const reconnectDelay = ref(0)
 const errorMsg = ref('')
 const cooldown = ref(0)
 const volume = ref<VolumeState>({ volume: 0, muted: false })
@@ -33,6 +36,8 @@ const isConnected = computed(() => state.value === 'connected' || state.value ==
 const isOnline = computed(() => state.value === 'connected')
 const code = computed(() => digits.value.join(''))
 
+/** 累计的已连接时长（毫秒）；断线期间不计时 */
+let sessionBaseMs = 0
 let connectedAt: number | null = null
 
 // 每秒刷新：转圈等待时长 / 已连接会话时长
@@ -42,10 +47,20 @@ watch(state, (s) => {
     connectTimer = null
   }
   if (s === 'connecting') connectElapsed.value = 0
-  if (s === 'connected' && connectedAt === null) connectedAt = Date.now()
+  if (s === 'connected' && connectedAt === null) {
+    connectedAt = Date.now()
+    reconnectAttempt.value = 0
+  }
+  if (s === 'reconnecting' && connectedAt !== null) {
+    // 断线：把已连接的时间结算进累计值，连接时长在重连期间冻结
+    sessionBaseMs += Date.now() - connectedAt
+    connectedAt = null
+  }
   if (s === 'idle' || s === 'kicked') {
     connectedAt = null
+    sessionBaseMs = 0
     sessionSeconds.value = 0
+    reconnectAttempt.value = 0
     host.value = null
     remoteAudio.value = false
     pcState.value = 'new'
@@ -54,15 +69,18 @@ watch(state, (s) => {
   if (s !== 'connecting' && s !== 'connected' && s !== 'reconnecting') return
   connectTimer = window.setInterval(() => {
     if (state.value === 'connecting') connectElapsed.value += 1
-    if (connectedAt !== null) sessionSeconds.value = Math.floor((Date.now() - connectedAt) / 1000)
+    if (connectedAt !== null) sessionSeconds.value = Math.floor((sessionBaseMs + Date.now() - connectedAt) / 1000)
   }, 1000)
 })
+
+const isOffline = computed(() => state.value === 'reconnecting')
 
 const linkText = computed(() => {
   const s = pcState.value
   if (s === 'connected') return '已建立'
   if (s === 'connecting') return '连接中'
   if (s === 'failed') return '连接失败'
+  if (s === 'closed' || s === 'disconnected') return '已断开'
   return '协商中'
 })
 
@@ -154,16 +172,32 @@ function disconnect() {
   resetInputs()
 }
 
+/** 断线时用户点击“立即重试” */
+function retryNow() {
+  void keepAlive.activate()
+  client.retryNow()
+}
+
+/** 断线时放弃重连，回到匹配码输入页 */
+function rePair() {
+  disconnect()
+  errorMsg.value = '已断开连接，请重新输入匹配码'
+}
+
 onMounted(async () => {
   client = new WebRtcClient({
     onState: (s) => {
       state.value = s
       if (s === 'kicked') {
         keepAlive.release()
-        errorMsg.value = '桌面端已断开连接或刷新了匹配码，请重新输入'
+        errorMsg.value = '电脑端已断开连接或刷新了匹配码，请重新输入匹配码'
         resetInputs()
       }
       if (s === 'connected' && client.hasToken) void keepAlive.activate()
+    },
+    onReconnect: (attempt, delay) => {
+      reconnectAttempt.value = attempt
+      reconnectDelay.value = Math.round(delay / 1000)
     },
     onAuthError: (reason, message) => {
       errorMsg.value = message
@@ -247,9 +281,28 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <span class="badge" :class="isOnline ? 'ok' : 'warn'">
-          <span class="dot"></span>{{ isOnline ? '已连接' : '重连中' }}
+          <span class="dot"></span>{{ isOnline ? '已连接' : '连接中断' }}
         </span>
       </header>
+
+      <!-- 断线提示：电脑已断开/关闭时醒目告知，并提供操作入口 -->
+      <section v-if="isOffline" class="card offline-card" role="alert">
+        <div class="offline-head">
+          <span class="offline-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0" /><path d="M12 19.5v.01" /></svg>
+          </span>
+          <div class="offline-text">
+            <span class="offline-title">与电脑的连接已断开</span>
+            <span class="offline-sub">
+              电脑端可能已关闭或休眠。{{ reconnectDelay > 0 ? `正在自动重连，约 ${reconnectDelay} 秒后进行第 ${reconnectAttempt} 次尝试` : `正在进行第 ${reconnectAttempt} 次重连尝试` }}…
+            </span>
+          </div>
+        </div>
+        <div class="offline-actions">
+          <button class="primary" @click="retryNow">立即重试</button>
+          <button @click="rePair">重新配对</button>
+        </div>
+      </section>
 
       <!-- 已连接的电脑 -->
       <section class="card pc-card">
@@ -278,8 +331,8 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 电脑主音量 -->
-      <section class="card vol-card">
+      <!-- 电脑主音量（断线时置灰并禁用，避免用户操作无效） -->
+      <section class="card vol-card" :class="{ dim: isOffline }">
         <div class="card-head">
           <span class="card-title">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /></svg>
@@ -296,13 +349,14 @@ onBeforeUnmount(() => {
           step="1"
           :value="Math.round(volume.volume)"
           :style="{ '--p': volume.volume + '%' }"
+          :disabled="isOffline"
           @pointerdown="dragging = true"
           @pointerup="dragging = false"
           @pointercancel="dragging = false"
           @input="onSliderInput"
         />
         <div class="vol-scale mono"><span>0</span><span>50</span><span>100</span></div>
-        <button class="mute" :class="{ muted: volume.muted }" @click="toggleMute">
+        <button class="mute" :class="{ muted: volume.muted }" :disabled="isOffline" @click="toggleMute">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 9v6h4l5 4V5L8 9H4z" />
             <path v-if="volume.muted" d="M16 9l5 6M21 9l-5 6" />
@@ -313,7 +367,7 @@ onBeforeUnmount(() => {
       </section>
 
       <!-- 音频状态 -->
-      <div class="duo">
+      <div class="duo" :class="{ dim: isOffline }">
         <section class="card mini">
           <span class="mini-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
@@ -334,9 +388,10 @@ onBeforeUnmount(() => {
         </section>
       </div>
       <p v-if="micError" class="hint err left">{{ micError }}</p>
-      <p v-else-if="micOk" class="hint muted left">说话将通过电脑虚拟声卡传入</p>
+      <p v-else-if="micOk && !isOffline" class="hint muted left">说话将通过电脑虚拟声卡传入</p>
 
-      <button class="danger wide" @click="disconnect">断开连接</button>
+      <button v-if="isOffline" class="danger wide" @click="rePair">返回并重新配对</button>
+      <button v-else class="danger wide" @click="disconnect">断开连接</button>
     </div>
   </div>
 </template>

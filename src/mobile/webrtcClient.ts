@@ -14,6 +14,8 @@ export interface ClientCallbacks {
   onPcState: (state: string) => void
   /** 是否正在接收电脑声音（远端音轨有数据） */
   onRemoteAudio: (active: boolean) => void
+  /** 断线后开始一次自动重连（第 attempt 次，delay 毫秒后发起） */
+  onReconnect: (attempt: number, delay: number) => void
 }
 
 const TOKEN_KEY = 'localvox.sessionToken'
@@ -22,6 +24,12 @@ const TOKEN_KEY = 'localvox.sessionToken'
 const CONNECT_TIMEOUT_MS = 10000
 const NETWORK_ERROR_TEXT = '无法建立与电脑的加密连接。请确认手机与电脑在同一 Wi-Fi，关闭手机上的代理/VPN 后重试'
 const TIMEOUT_ERROR_TEXT = '连接电脑超时。请确认电脑端 LocalVox 正在运行，且手机与电脑在同一 Wi-Fi'
+/** 单次重连尝试的最长等待（电脑休眠/断电时连接可能长时间无响应） */
+const RECONNECT_ATTEMPT_TIMEOUT_MS = 8000
+/** 自动重连的最大尝试次数（退避到 5s 一次，共约 50s），超过后回到匹配码输入页 */
+const MAX_RECONNECT_ATTEMPTS = 12
+const GIVE_UP_TEXT = '无法重新连接到电脑。请确认电脑端 LocalVox 已启动，然后重新输入匹配码'
+const RECONNECT_REJECTED_TEXT = '电脑端已重启、断开连接或刷新了匹配码，请重新输入匹配码'
 
 export class WebRtcClient {
   readonly remoteAudio: HTMLAudioElement
@@ -75,6 +83,7 @@ export class WebRtcClient {
     this.closeSocket()
     this.authed = false
     this.cb.onState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting')
+    if (this.reconnectAttempts > 0) this.cb.onReconnect(this.reconnectAttempts, 0)
     const ws = new WebSocket(this.wsUrl)
     this.ws = ws
     this.armConnectTimeout()
@@ -106,15 +115,21 @@ export class WebRtcClient {
   /** 首次配对时若 WSS 迟迟无法完成鉴权，超时终止并提示，避免无限转圈 */
   private armConnectTimeout() {
     this.clearConnectTimeout()
-    if (this.reconnectAttempts > 0) return
     this.connectTimer = window.setTimeout(() => {
       this.connectTimer = null
+      if (this.reconnectAttempts > 0) {
+        // 断线重连尝试超时：记为一次失败，继续按退避重试
+        this.closeSocket()
+        this.teardownPc()
+        this.scheduleReconnect()
+        return
+      }
       this.manualClose = true
       this.closeSocket()
       this.teardownPc()
       this.cb.onState('idle')
       this.cb.onAuthError('TIMEOUT', TIMEOUT_ERROR_TEXT)
-    }, CONNECT_TIMEOUT_MS)
+    }, this.reconnectAttempts > 0 ? RECONNECT_ATTEMPT_TIMEOUT_MS : CONNECT_TIMEOUT_MS)
   }
 
   private clearConnectTimeout() {
@@ -126,17 +141,31 @@ export class WebRtcClient {
 
   private scheduleReconnect() {
     if (this.reconnectTimer !== null) return
-    if (this.reconnectAttempts >= 120) {
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      // 重连一段时间后仍连不上电脑：放弃静默重连，回到匹配码输入页并明确告知
+      this.manualClose = true
+      this.closeSocket()
+      this.teardownPc()
+      sessionStorage.removeItem(TOKEN_KEY)
       this.cb.onState('idle')
+      this.cb.onAuthError('TIMEOUT', GIVE_UP_TEXT)
       return
     }
     const delay = Math.min(5000, 500 * 2 ** Math.min(this.reconnectAttempts, 4))
     this.reconnectAttempts += 1
     this.cb.onState('reconnecting')
+    this.cb.onReconnect(this.reconnectAttempts, delay)
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null
       this.openSocket()
     }, delay)
+  }
+
+  /** 用户点击“立即重试”：跳过退避等待，马上发起一次重连 */
+  retryNow() {
+    if (this.reconnectTimer === null) return
+    this.clearReconnect()
+    this.openSocket()
   }
 
   private clearReconnect() {
@@ -187,19 +216,22 @@ export class WebRtcClient {
       }
       case 'auth:error': {
         this.clearConnectTimeout()
-        const { reason } = msg.payload
-        if (reason === 'BUSY' && !this.pendingCode) {
-          // 重连令牌已被桌面端作废（刷新匹配码/断开设备），停止静默重试
+        const { reason, message } = msg.payload
+        const reconnectRejected = !this.pendingCode
+        if (reconnectRejected) {
+          // 静默重连被拒：无论 BUSY 还是 INVALID_CODE，都是电脑端已重启/刷新匹配码/断开，
+          // 令牌已失效，停止重试并提示重新输入匹配码
           this.manualClose = true
           sessionStorage.removeItem(TOKEN_KEY)
           this.closeSocket()
+          this.teardownPc()
           this.cb.onState('kicked')
         } else {
           this.manualClose = true
           this.closeSocket()
           this.cb.onState('idle')
         }
-        this.cb.onAuthError(reason, msg.payload.message)
+        this.cb.onAuthError(reason, reconnectRejected ? RECONNECT_REJECTED_TEXT : message)
         break
       }
       case 'offer':

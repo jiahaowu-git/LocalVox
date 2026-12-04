@@ -390,6 +390,74 @@
 .hint.left {
   text-align: left;
 }
+
+/* 断线提示卡 */
+.offline-card {
+  gap: 14px;
+  padding: 16px;
+  background: var(--warning-soft);
+  border-color: #fde68a;
+}
+.offline-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.offline-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.offline-icon svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.offline-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.5;
+}
+.offline-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--warning);
+}
+.offline-sub {
+  font-size: 13px;
+  color: #78350f;
+}
+.offline-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.offline-actions button {
+  padding: 11px;
+  font-size: 15px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+
+/* 断线时置灰不可用的控件 */
+.dim {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.vol-slider:disabled {
+  opacity: 1;
+}
 .panel > .danger {
   padding: 12px;
   font-size: 15px;

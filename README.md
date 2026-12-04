@@ -69,6 +69,8 @@ The system volume also applies to what the phone hears: WASAPI loopback captures
 
 After pairing, the phone shows a control panel with the LocalVox brand, the connected PC (name + address, sent by the desktop on successful auth), RTT, audio-link state, session time, the master-volume slider/mute and live mic / PC-audio status. The control DataChannel is created by the desktop before the first offer, so RTT and the DataChannel volume sync actually work.
 
+If the PC goes away (closed, asleep), the phone shows a prominent “与电脑的连接已断开” card with **立即重试** / **重新配对**, dims the volume controls and freezes the session timer while it retries automatically. After about 50 s (12 attempts with back-off) it gives up and returns to the pairing page with an explicit message; a rejected reconnect token returns immediately.
+
 Closing the window minimises to the system tray and keeps the bridge alive; right-click the tray icon to show the window or quit.
 
 ## Protocol QA (automated)
